@@ -98,6 +98,14 @@ const FONTS: { label: string; stack: string }[] = [
   { label: "Consolas", stack: "Consolas, 'DejaVu Sans Mono', 'Ubuntu Mono', monospace" },
   { label: "Ubuntu Mono", stack: "'Ubuntu Mono', 'DejaVu Sans Mono', monospace" },
   { label: "DejaVu Sans Mono", stack: "'DejaVu Sans Mono', monospace" },
+  // terminal-like fonts (Linux terminals and Windows Terminal); System Monospace = the computer's own terminal font
+  { label: "System Monospace", stack: "monospace" },
+  { label: "Noto Mono", stack: "'Noto Mono', 'Noto Sans Mono', 'DejaVu Sans Mono', monospace" },
+  { label: "Liberation Mono", stack: "'Liberation Mono', 'DejaVu Sans Mono', monospace" },
+  { label: "Hack", stack: "Hack, 'DejaVu Sans Mono', monospace" },
+  { label: "JetBrains Mono", stack: "'JetBrains Mono', 'DejaVu Sans Mono', monospace" },
+  { label: "Fira Code", stack: "'Fira Code', 'Fira Mono', 'DejaVu Sans Mono', monospace" },
+  { label: "Cascadia Code", stack: "'Cascadia Code', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace" },
 ];
 /**
  * Is a font really installed? (Linux silently swaps a missing font for another one.)
@@ -134,11 +142,11 @@ export function fontInstalled(family: string): boolean {
 /** For a font stack: is the named font there, and if not, which one is shown instead. */
 function fontStatus(stack: string): { ok: boolean; using?: string } {
   const fams = stack.split(",").map((f) => f.replace(/["']/g, "").trim()).filter((f) => !/^(sans-serif|serif|monospace|system-ui)$/.test(f));
-  if (fontInstalled(fams[0])) return { ok: true };
+  if (!fams.length || fontInstalled(fams[0])) return { ok: true }; // e.g. System Monospace: always there
   return { ok: false, using: fams.slice(1).find(fontInstalled) };
 }
 
-const SIZES = ["3", "4", "5", "6", "7", "8", "8.5", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "24", "28", "36", "48", "72"];
+const SIZES = ["3", "4", "5", "6", "7", "7.5", "8", "8.5", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "24", "28", "36", "48", "72"];
 
 /** First family name of a CSS font stack, normalised, so saved pages match whichever quoting the browser used. */
 const firstFamily = (s?: string | null) =>
@@ -482,6 +490,41 @@ function pasteSpaced(view: import("@tiptap/pm/view").EditorView, t: string | nul
 }
 
 /**
+ * The plain text of copied content, for other apps (terminals, code and query editors, mail):
+ * lines end with one line break (an empty line only where the page has one); a table becomes one row per line
+ * with tabs between cells; a single box (one-cell table) is just its lines.
+ */
+function plainTextOf(frag: import("@tiptap/pm/model").Fragment): string {
+  const blocks: string[] = [];
+  frag.forEach((node) => {
+    if (node.isText) blocks.push(node.text ?? "");
+    else if (node.type.name === "hardBreak") blocks.push("\n");
+    else if (node.isInline) blocks.push(node.isLeaf ? "" : plainTextOf(node.content));
+    else blocks.push(blockText(node));
+  });
+  // inline content runs together; block content is joined line by line
+  const inlineOnly = frag.childCount > 0 && frag.firstChild!.isInline;
+  return inlineOnly ? blocks.join("") : blocks.join("\n");
+}
+function blockText(node: import("@tiptap/pm/model").Node): string {
+  if (node.isTextblock) return plainTextOf(node.content);
+  if (node.type.spec.tableRole === "table") {
+    const rows: import("@tiptap/pm/model").Node[] = [];
+    node.forEach((row) => rows.push(row));
+    if (rows.length === 1 && rows[0].childCount === 1) return plainTextOf(rows[0].firstChild!.content);
+    return rows
+      .map((row) => {
+        const cells: string[] = [];
+        row.forEach((cell) => cells.push(plainTextOf(cell.content).replace(/\n+/g, " ").trim()));
+        return cells.join("\t");
+      })
+      .join("\n");
+  }
+  if (node.isLeaf) return "";
+  return plainTextOf(node.content);
+}
+
+/**
  * Paste Options ▸ Merge Formatting: keep bold, italic, lists, links and tables, drop the source's fonts, sizes and
  * colours of the text, so it takes the formatting of where it goes (like OneNote).
  */
@@ -499,6 +542,28 @@ function mergeHtml(html: string): string {
   } catch {
     return html;
   }
+}
+
+// ---- each page opens where you left it (scroll position, kept across restarts) ----
+const SCROLL_KEY = "zornote:scroll";
+/** where each page was scrolled to: down (top) and across (left, for pages wider than the window) */
+type ScrollPos = { t: number; l: number };
+function scrollPositions(): Record<string, ScrollPos | number> {
+  try { return JSON.parse(localStorage.getItem(SCROLL_KEY) || "{}"); } catch { return {}; }
+}
+function scrollOf(pageId: string): ScrollPos {
+  const v = scrollPositions()[pageId];
+  return typeof v === "number" ? { t: v, l: 0 } : { t: v?.t ?? 0, l: v?.l ?? 0 };
+}
+function saveScroll(pageId: string, pos: ScrollPos) {
+  try {
+    const all = scrollPositions();
+    delete all[pageId];
+    if (pos.t > 0 || pos.l > 0) all[pageId] = { t: Math.round(pos.t), l: Math.round(pos.l) };
+    const ids = Object.keys(all);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 1000))) delete all[id]; // keep the 1000 latest pages
+    localStorage.setItem(SCROLL_KEY, JSON.stringify(all));
+  } catch { /* storage not available */ }
 }
 
 export default function Editor({ pageId, content, onChange, actions }: Props) {
@@ -593,6 +658,9 @@ export default function Editor({ pageId, content, onChange, actions }: Props) {
       // Pasted HTML: line breaks and indentation inside the HTML are not text (one space); runs of spaces typed
       // in the text are (terminal output that arrives only as HTML), so they are kept as non-breaking spaces.
       transformPastedHTML: (html) => tidyHtmlSpaces(html, true),
+      // the plain text of a copy, like OneNote: one line break between lines (not an empty line), tabs between cells
+      // (non-breaking spaces become normal ones: other apps, e.g. query editors and terminals, need real spaces)
+      clipboardTextSerializer: (slice) => plainTextOf(slice.content).replace(/\u00a0/g, " "),
       handlePaste: (view, event) => {
         const plain = (event.clipboardData?.getData("text/plain") ?? "").trim();
         if (parseZorLink(plain) && !/\s/.test(plain)) {
@@ -798,6 +866,34 @@ export default function Editor({ pageId, content, onChange, actions }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageId, editor]);
 
+  // open the page where it was last scrolled to
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = wrapRef.current?.querySelector<HTMLElement>(".editor");
+    if (!el || !editor) return;
+    const saved = scrollOf(pageId);
+    let last = { ...saved }, touched = false, t: number | undefined;
+    const touch = () => { touched = true; };
+    // pictures load a moment later and make the page longer: set the position again until you scroll yourself
+    const timers = saved.t > 0 || saved.l > 0
+      ? [0, 80, 250, 600, 1200, 2000].map((ms) => window.setTimeout(() => { if (!touched) { el.scrollTop = saved.t; el.scrollLeft = saved.l; } }, ms))
+      : [];
+    const onScroll = () => {
+      last = { t: el.scrollTop, l: el.scrollLeft };
+      window.clearTimeout(t);
+      t = window.setTimeout(() => saveScroll(pageId, last), 300);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const kinds = ["wheel", "mousedown", "keydown", "touchstart"] as const;
+    kinds.forEach((k) => el.addEventListener(k, touch, { passive: true }));
+    return () => {
+      timers.forEach((x) => window.clearTimeout(x));
+      window.clearTimeout(t);
+      el.removeEventListener("scroll", onScroll);
+      kinds.forEach((k) => el.removeEventListener(k, touch));
+      saveScroll(pageId, last);
+    };
+  }, [pageId, editor]);
   if (!editor) return null;
 
   const B = ({
@@ -1397,7 +1493,7 @@ export default function Editor({ pageId, content, onChange, actions }: Props) {
   );
 
   return (
-    <div className={"editor-wrap" + (painting ? " painting" : "")}>
+    <div ref={wrapRef} className={"editor-wrap" + (painting ? " painting" : "")}>
       {host ? createPortal(ribbon, host) : ribbon}
       <EditorContent editor={editor} className="editor" />
       {linkDlg && (

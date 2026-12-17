@@ -618,7 +618,8 @@ export default function App() {
     openRef: (kind: LinkKind, id: string) => {
       const loc = findTarget(data, kind, id);
       if (loc) {
-        selectLoc(loc);
+        // like a table of contents: open only the subpage group that holds the page, close the others
+        update((d) => revealOnly({ ...d, selection: loc }, loc));
         // show where it is in the notebook tree
         setOpen((o) => ({ ...o, [loc.notebookId]: true, ...(loc.groupId ? { [loc.groupId]: true } : {}) }));
       } else {
@@ -974,6 +975,42 @@ function findPage(d: AppData, pageId: string): Selection | null {
 /** "▤ database", "★ notes": the title begins with a symbol (Insert ▸ Symbol), not a letter or number. */
 function startsWithSymbol(title: string): boolean {
   return /^\s*[\p{So}\p{Sm}\p{Sc}\p{Sk}\p{Extended_Pictographic}]/u.test(title);
+}
+
+/**
+ * After following a link: in that section's page list only the target page's parents (and the page itself, if it
+ * has subpages) are open; every other page with subpages is closed. Going back to a top page closes them all.
+ */
+function revealOnly(d: AppData, loc: Selection): AppData {
+  const fix = (sec: Section): Section => {
+    if (sec.id !== loc.sectionId) return sec;
+    const pages = sec.pages;
+    const t = pages.findIndex((p) => p.id === loc.pageId);
+    if (t < 0) return sec;
+    const keep = new Set<string>([pages[t].id]);
+    let level = lvl(pages[t]);
+    for (let i = t - 1; i >= 0 && level > 0; i--) {
+      if (lvl(pages[i]) < level) { keep.add(pages[i].id); level = lvl(pages[i]); }
+    }
+    let changed = false;
+    const next = pages.map((p, i) => {
+      const hasKids = i + 1 < pages.length && lvl(pages[i + 1]) > lvl(p);
+      if (!hasKids) return p;
+      const collapsed = !keep.has(p.id);
+      if (!!p.collapsed === collapsed) return p;
+      changed = true;
+      return { ...p, collapsed };
+    });
+    return changed ? { ...sec, pages: next } : sec;
+  };
+  return {
+    ...d,
+    notebooks: d.notebooks.map((nb) => nb.id !== loc.notebookId ? nb : {
+      ...nb,
+      sections: nb.sections.map(fix),
+      groups: nb.groups?.map((g) => ({ ...g, sections: g.sections.map(fix) })),
+    }),
+  };
 }
 
 /** Where a link leads: a page, or the first page of a section / section group / notebook. Null if it is gone. */

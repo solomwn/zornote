@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.4
+- Following a link (e.g. from a table of contents page) opens only the subpage group that holds the target page in
+  the page list and closes the others; a link back to a top page closes them all.
+- Each page opens where you left it (scroll position down and across, for pages wider than the window), also after
+  restarting ZorNote.
+- Font size **7.5** added between 7 and 8.
+- More terminal-like fonts in the Font list: System Monospace (the computer's own terminal font), Noto Mono,
+  Liberation Mono, Hack, JetBrains Mono, Fira Code and Cascadia Code.
+- Fixed: copied lines pasted into other apps (query and code editors, terminals) had an empty line between every
+  line. Copied text now has one line break per line, normal spaces, and tabs between table cells, like OneNote.
+
 ## 0.5.3
 - **Symbols in the page title**, like OneNote: with the cursor in the title, Insert ▸ Symbol (and More Symbols…) puts the
   symbol there; it shows in the page list too.
